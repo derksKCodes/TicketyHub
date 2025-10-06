@@ -1,0 +1,359 @@
+// Ticketing Management System Database Schema
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// USER MANAGEMENT
+// ============================================
+
+enum UserRole {
+  ADMIN
+  OWNER
+  USER
+  SECURITY_STAFF
+}
+
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  passwordHash  String    @map("password_hash")
+  name          String
+  phoneNumber   String?   @map("phone_number")
+  role          UserRole  @default(USER)
+  isActive      Boolean   @default(true) @map("is_active")
+  emailVerified Boolean   @default(false) @map("email_verified")
+  phoneVerified Boolean   @default(false) @map("phone_verified")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  // Relations
+  owner         Owner?
+  tickets       Ticket[]
+  auditLogs     AuditLog[]
+  sessions      Session[]
+
+  @@map("users")
+}
+
+model Session {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  token     String   @unique
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+// ============================================
+// EVENT OWNER MANAGEMENT
+// ============================================
+
+enum SubscriptionTier {
+  FREE
+  BASIC
+  PREMIUM
+  ENTERPRISE
+}
+
+model Owner {
+  id                String           @id @default(uuid())
+  userId            String           @unique @map("user_id")
+  businessName      String           @map("business_name")
+  businessEmail     String?          @map("business_email")
+  businessPhone     String?          @map("business_phone")
+  subscriptionTier  SubscriptionTier @default(FREE) @map("subscription_tier")
+  isApproved        Boolean          @default(false) @map("is_approved")
+  payoutDetails     Json?            @map("payout_details") // { mpesa, paypal, bank }
+  commissionRate    Decimal          @default(10.00) @map("commission_rate") @db.Decimal(5, 2)
+  createdAt         DateTime         @default(now()) @map("created_at")
+  updatedAt         DateTime         @updatedAt @map("updated_at")
+
+  // Relations
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  events        Event[]
+  subscriptions Subscription[]
+  payouts       Payout[]
+
+  @@map("owners")
+}
+
+model Subscription {
+  id              String           @id @default(uuid())
+  ownerId         String           @map("owner_id")
+  planId          String           @map("plan_id")
+  status          String           @default("active") // active, canceled, expired
+  currentPeriodStart DateTime      @map("current_period_start")
+  currentPeriodEnd   DateTime      @map("current_period_end")
+  cancelAtPeriodEnd  Boolean       @default(false) @map("cancel_at_period_end")
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  owner Owner            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  plan  SubscriptionPlan @relation(fields: [planId], references: [id])
+
+  @@map("subscriptions")
+}
+
+model SubscriptionPlan {
+  id                String   @id @default(uuid())
+  name              String
+  tier              SubscriptionTier
+  monthlyFee        Decimal  @map("monthly_fee") @db.Decimal(10, 2)
+  maxEventsPerMonth Int?     @map("max_events_per_month")
+  commissionRate    Decimal  @map("commission_rate") @db.Decimal(5, 2)
+  features          Json     // Array of feature strings
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  subscriptions Subscription[]
+
+  @@map("subscription_plans")
+}
+
+// ============================================
+// EVENT MANAGEMENT
+// ============================================
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  CANCELED
+  COMPLETED
+  EXPIRED
+}
+
+model Event {
+  id              String      @id @default(uuid())
+  ownerId         String      @map("owner_id")
+  title           String
+  description     String      @db.Text
+  slug            String      @unique
+  venueName       String      @map("venue_name")
+  venueAddress    String      @map("venue_address")
+  latitude        Decimal?    @db.Decimal(10, 8)
+  longitude       Decimal?    @db.Decimal(11, 8)
+  startDateTime   DateTime    @map("start_datetime")
+  endDateTime     DateTime    @map("end_datetime")
+  status          EventStatus @default(DRAFT)
+  currency        String      @default("USD")
+  coverImageUrl   String?     @map("cover_image_url")
+  category        String?
+  tags            String[]
+  requirements    Json?       // { ageLimit, idRequired, etc }
+  createdAt       DateTime    @default(now()) @map("created_at")
+  updatedAt       DateTime    @updatedAt @map("updated_at")
+
+  // Relations
+  owner        Owner         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  ticketTypes  TicketType[]
+  tickets      Ticket[]
+  promoCodes   PromoCode[]
+
+  @@index([status, startDateTime])
+  @@index([ownerId])
+  @@map("events")
+}
+
+model TicketType {
+  id            String   @id @default(uuid())
+  eventId       String   @map("event_id")
+  name          String   // VVIP, VIP, Regular, Early Bird
+  description   String?  @db.Text
+  price         Decimal  @db.Decimal(10, 2)
+  quantityTotal Int      @map("quantity_total")
+  quantitySold  Int      @default(0) @map("quantity_sold")
+  isRefundable  Boolean  @default(false) @map("is_refundable")
+  perks         Json?    // Array of perks
+  sortOrder     Int      @default(0) @map("sort_order")
+  salesStartAt  DateTime? @map("sales_start_at")
+  salesEndAt    DateTime? @map("sales_end_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  event   Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  tickets Ticket[]
+
+  @@index([eventId])
+  @@map("ticket_types")
+}
+
+// ============================================
+// TICKETING & PURCHASES
+// ============================================
+
+enum TicketStatus {
+  PENDING
+  PAID
+  REFUNDED
+  CANCELED
+  EXPIRED
+}
+
+model Ticket {
+  id              String       @id @default(uuid())
+  eventId         String       @map("event_id")
+  ticketTypeId    String       @map("ticket_type_id")
+  buyerUserId     String?      @map("buyer_user_id")
+  buyerName       String       @map("buyer_name")
+  buyerPhone      String       @map("buyer_phone")
+  buyerEmail      String       @map("buyer_email")
+  purchaseAmount  Decimal      @map("purchase_amount") @db.Decimal(10, 2)
+  purchaseCurrency String      @map("purchase_currency")
+  purchaseStatus  TicketStatus @default(PENDING) @map("purchase_status")
+  qrToken         String       @unique @map("qr_token")
+  qrScanned       Boolean      @default(false) @map("qr_scanned")
+  scannedAt       DateTime?    @map("scanned_at")
+  scannedBy       String?      @map("scanned_by")
+  groupBookingId  String?      @map("group_booking_id")
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
+
+  event      Event       @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  ticketType TicketType  @relation(fields: [ticketTypeId], references: [id])
+  buyer      User?       @relation(fields: [buyerUserId], references: [id])
+  payment    Payment?
+  validations ValidationSession[]
+
+  @@index([qrToken])
+  @@index([buyerUserId])
+  @@index([eventId])
+  @@map("tickets")
+}
+
+// ============================================
+// PAYMENTS
+// ============================================
+
+enum PaymentProvider {
+  MPESA
+  PAYPAL
+  STRIPE
+  FLUTTERWAVE
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+  CANCELED
+}
+
+model Payment {
+  id                String          @id @default(uuid())
+  ticketId          String          @unique @map("ticket_id")
+  amount            Decimal         @db.Decimal(10, 2)
+  currency          String
+  provider          PaymentProvider
+  providerPaymentId String?         @map("provider_payment_id")
+  status            PaymentStatus   @default(PENDING)
+  platformFee       Decimal         @default(0) @map("platform_fee") @db.Decimal(10, 2)
+  providerFee       Decimal         @default(0) @map("provider_fee") @db.Decimal(10, 2)
+  metadata          Json?           // Provider-specific data
+  createdAt         DateTime        @default(now()) @map("created_at")
+  updatedAt         DateTime        @updatedAt @map("updated_at")
+
+  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([providerPaymentId])
+  @@map("payments")
+}
+
+model Payout {
+  id                String   @id @default(uuid())
+  ownerId           String   @map("owner_id")
+  periodStart       DateTime @map("period_start")
+  periodEnd         DateTime @map("period_end")
+  grossAmount       Decimal  @map("gross_amount") @db.Decimal(10, 2)
+  platformFee       Decimal  @map("platform_fee") @db.Decimal(10, 2)
+  providerFees      Decimal  @map("provider_fees") @db.Decimal(10, 2)
+  netAmount         Decimal  @map("net_amount") @db.Decimal(10, 2)
+  payoutStatus      String   @default("pending") @map("payout_status")
+  payoutDate        DateTime? @map("payout_date")
+  providerPayoutId  String?  @map("provider_payout_id")
+  payoutMethod      String?  @map("payout_method") // mpesa, paypal, bank
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  owner Owner @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId])
+  @@map("payouts")
+}
+
+// ============================================
+// PROMO CODES & DISCOUNTS
+// ============================================
+
+model PromoCode {
+  id              String    @id @default(uuid())
+  eventId         String    @map("event_id")
+  code            String    @unique
+  discountType    String    @map("discount_type") // percentage, fixed
+  discountValue   Decimal   @map("discount_value") @db.Decimal(10, 2)
+  maxUses         Int?      @map("max_uses")
+  currentUses     Int       @default(0) @map("current_uses")
+  validFrom       DateTime  @map("valid_from")
+  validUntil      DateTime  @map("valid_until")
+  isActive        Boolean   @default(true) @map("is_active")
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@map("promo_codes")
+}
+
+// ============================================
+// QR VALIDATION
+// ============================================
+
+model ValidationSession {
+  id            String    @id @default(uuid())
+  ticketId      String    @map("ticket_id")
+  qrToken       String    @map("qr_token")
+  deviceId      String    @map("device_id")
+  validatedAt   DateTime  @default(now()) @map("validated_at")
+  synced        Boolean   @default(false)
+  syncedAt      DateTime? @map("synced_at")
+  location      Json?     // { lat, lng }
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId])
+  @@index([deviceId])
+  @@map("validation_sessions")
+}
+
+// ============================================
+// AUDIT & LOGGING
+// ============================================
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  entityType  String   @map("entity_type") // user, event, ticket, payment
+  entityId    String   @map("entity_id")
+  action      String   // created, updated, deleted, scanned
+  performedBy String   @map("performed_by")
+  metadata    Json?
+  ipAddress   String?  @map("ip_address")
+  userAgent   String?  @map("user_agent")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [performedBy], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([performedBy])
+  @@map("audit_logs")
+}
